@@ -42,32 +42,18 @@ ROOT = Path(__file__).resolve().parent
 ARTIFACTS = ROOT / "artifacts"
 RESULTS = ROOT / "results"
 
-METADATA_PATH = (
-    ARTIFACTS / "metadata" / "feature_metadata.json"
-)
-
-FNN_PATH = (
-    ARTIFACTS / "models" / "fnn_model.keras"
-)
-
-TABNET_PATH = (
-    ARTIFACTS / "models" / "tabnet_model.zip"
-)
-
-PREPROCESSOR_PATH = (
-    ARTIFACTS / "preprocessors" / "preprocessor.joblib"
-)
+METADATA_PATH = ARTIFACTS / "metadata" / "feature_metadata.json"
+FNN_PATH = ARTIFACTS / "models" / "fnn_model.keras"
+TABNET_PATH = ARTIFACTS / "models" / "tabnet_model.zip"
+PREPROCESSOR_PATH = ARTIFACTS / "preprocessors" / "preprocessor.joblib"
 
 SHAP_DIR = ARTIFACTS / "shap"
 FIGURE_DIR = RESULTS / "figures"
-
-METRICS_PATH = (
-    RESULTS / "metrics" / "model_comparison_test.csv"
-)
+METRICS_PATH = RESULTS / "metrics" / "model_comparison_test.csv"
 
 TARGET = "is_canceled"
 
-# Kolom dataset original yang tidak digunakan model.
+# Kolom original yang tidak digunakan saat training.
 IGNORED_COLUMNS = [
     "reservation_status",
     "reservation_status_date"
@@ -80,7 +66,6 @@ IGNORED_COLUMNS = [
 st.markdown(
     """
     <style>
-
     :root {
         color-scheme: light;
     }
@@ -284,7 +269,6 @@ st.markdown(
     .footer strong {
         color: #4B1721 !important;
     }
-
     </style>
     """,
     unsafe_allow_html=True
@@ -352,14 +336,11 @@ def load_metadata():
             "Fitur numerik dan kategorikal saling tumpang tindih."
         )
 
-    defined_columns = (
+    if (
         set(numeric_columns) | set(categorical_columns)
-    )
-
-    if defined_columns != set(raw_columns):
+    ) != set(raw_columns):
         raise ValueError(
-            "Daftar fitur numerik/kategorikal tidak sesuai "
-            "dengan raw_feature_columns."
+            "Daftar fitur numerik/kategorikal tidak sesuai metadata."
         )
 
     if TARGET in raw_columns:
@@ -369,7 +350,7 @@ def load_metadata():
 
     if any(col in raw_columns for col in IGNORED_COLUMNS):
         raise ValueError(
-            "Kolom leakage ditemukan dalam raw_feature_columns."
+            "Kolom leakage ditemukan dalam fitur model."
         )
 
     threshold = float(metadata["threshold"])
@@ -495,9 +476,7 @@ def load_metrics():
 def prepare_input_data(input_data, metadata):
 
     if not isinstance(input_data, pd.DataFrame):
-        raise TypeError(
-            "Input harus berupa pandas DataFrame."
-        )
+        raise TypeError("Input harus berupa pandas DataFrame.")
 
     if input_data.empty:
         raise ValueError("Dataset input kosong.")
@@ -525,23 +504,19 @@ def prepare_input_data(input_data, metadata):
             + ", ".join(missing_columns)
         )
 
-    # Hanya ambil fitur yang digunakan saat training.
     raw_data = input_data.loc[:, raw_columns].copy()
 
     for column in metadata["numeric_columns"]:
 
         try:
-
             raw_data[column] = pd.to_numeric(
                 raw_data[column],
                 errors="raise"
             )
 
         except Exception as error:
-
             raise ValueError(
-                f"Kolom numerik '{column}' memiliki "
-                "nilai non-numerik."
+                f"Kolom numerik '{column}' memiliki nilai non-numerik."
             ) from error
 
     return raw_data
@@ -564,31 +539,26 @@ def transform_input(raw_data, metadata, preprocessor):
     )
 
     if transformed.ndim != 2:
-        raise ValueError(
-            "Hasil preprocessing bukan matriks 2D."
-        )
+        raise ValueError("Hasil preprocessing bukan matriks 2D.")
 
     expected = metadata["transformed_feature_count"]
 
     if transformed.shape[1] != expected:
-
         raise ValueError(
             "Jumlah fitur hasil preprocessing tidak sesuai metadata. "
             f"Expected={expected}, Actual={transformed.shape[1]}"
         )
 
     if not np.isfinite(transformed).all():
-
         raise ValueError(
-            "Hasil preprocessing mengandung nilai tidak valid. "
-            "Periksa imputasi dan transformasi fitur."
+            "Hasil preprocessing mengandung nilai tidak valid."
         )
 
     return transformed
 
 
 # ============================================================
-# 11. MODEL PROBABILITIES
+# 11. FNN PROBABILITIES
 # ============================================================
 
 def get_fnn_probabilities(model, transformed):
@@ -598,19 +568,15 @@ def get_fnn_probabilities(model, transformed):
     )
 
     if output.ndim == 2 and output.shape[1] == 1:
-
         probabilities = output[:, 0]
 
     elif output.ndim == 2 and output.shape[1] == 2:
-
         probabilities = output[:, 1]
 
     elif output.ndim == 1:
-
         probabilities = output
 
     else:
-
         raise ValueError(
             f"Output FNN tidak dikenali: {output.shape}"
         )
@@ -621,6 +587,96 @@ def get_fnn_probabilities(model, transformed):
     ).reshape(-1)
 
 
+# ============================================================
+# 12. ROBUST TABNET CLASS HANDLING
+# ============================================================
+
+def normalize_class_label(value):
+
+    """
+    Menyamakan representasi label kelas:
+    1, 1.0, '1', dan '1.0' dianggap kelas yang sama.
+    """
+
+    try:
+        numeric_value = float(value)
+
+        if numeric_value.is_integer():
+            return int(numeric_value)
+
+        return numeric_value
+
+    except (TypeError, ValueError):
+        return str(value).strip()
+
+
+def get_tabnet_class_labels(model, output_columns):
+
+    """
+    Mengambil urutan kelas dari metadata model TabNet.
+
+    Tidak langsung mengasumsikan kolom probabilitas kedua
+    sebagai kelas positif tanpa memeriksa urutan kelas.
+    """
+
+    possible_attributes = [
+        "classes_",
+        "classes",
+        "preds_mapper"
+    ]
+
+    for attribute in possible_attributes:
+
+        value = getattr(model, attribute, None)
+
+        if value is None:
+            continue
+
+        # preds_mapper pada beberapa versi TabNet
+        # dapat berbentuk dictionary indeks -> label.
+        if isinstance(value, dict):
+
+            try:
+                labels = [
+                    value[index]
+                    for index in range(output_columns)
+                ]
+            except (KeyError, TypeError):
+                labels = list(value.values())
+
+        else:
+
+            try:
+                labels = np.asarray(value).reshape(-1).tolist()
+            except Exception:
+                continue
+
+        if len(labels) == output_columns:
+
+            normalized = [
+                normalize_class_label(label)
+                for label in labels
+            ]
+
+            return normalized, attribute
+
+    # Fallback yang hanya aman untuk klasifikasi biner:
+    # target notebook diketahui menggunakan label 0 dan 1.
+    #
+    # TabNetClassifier memetakan kelas sklearn secara berurutan
+    # saat training. Jika metadata kelas tidak tersimpan,
+    # dua kolom output diasumsikan mengikuti urutan 0, 1.
+    if output_columns == 2:
+
+        return [0, 1], "binary_fallback"
+
+    raise ValueError(
+        "Urutan kelas TabNet tidak dapat diidentifikasi. "
+        f"Jumlah kolom probabilitas={output_columns}. "
+        "Periksa kembali artefak TabNet hasil training."
+    )
+
+
 def get_tabnet_probabilities(model, transformed):
 
     output = np.asarray(
@@ -629,28 +685,60 @@ def get_tabnet_probabilities(model, transformed):
 
     if output.ndim != 2:
         raise ValueError(
-            "Output probabilitas TabNet tidak valid."
+            f"Output TabNet tidak valid: {output.shape}"
         )
 
-    classes = list(
-        getattr(model, "classes_", [])
+    if output.shape[1] < 2:
+        raise ValueError(
+            "TabNet hanya menghasilkan satu kolom probabilitas. "
+            "Model mungkin dilatih dengan satu kelas saja. "
+            f"Output shape: {output.shape}"
+        )
+
+    classes, class_source = get_tabnet_class_labels(
+        model,
+        output.shape[1]
     )
 
-    if 1 not in classes:
+    positive_indices = [
+        index
+        for index, label in enumerate(classes)
+        if normalize_class_label(label) == 1
+    ]
+
+    if len(positive_indices) != 1:
+
         raise ValueError(
-            "Kelas positif 1 tidak ditemukan pada TabNet."
+            "Kelas positif 1 tidak dapat ditentukan pada TabNet. "
+            f"Kelas terdeteksi: {classes}. "
+            f"Sumber metadata: {class_source}. "
+            "Periksa label target saat training dan artefak model."
         )
 
-    positive_index = classes.index(1)
+    positive_index = positive_indices[0]
 
-    return np.asarray(
-        output[:, positive_index],
+    probabilities = output[:, positive_index]
+
+    probabilities = np.asarray(
+        probabilities,
         dtype=np.float64
     ).reshape(-1)
 
+    if not np.isfinite(probabilities).all():
+        raise ValueError(
+            "Probabilitas TabNet mengandung nilai tidak valid."
+        )
+
+    if np.any(probabilities < 0) or np.any(probabilities > 1):
+        raise ValueError(
+            "Probabilitas TabNet berada di luar rentang 0–1."
+        )
+
+    return probabilities
+
 
 # ============================================================
-# 12. GENERAL PREDICTION
+# 13. GENERAL PREDICTION
 # ============================================================
 
 def predict_reservations(
@@ -730,7 +818,7 @@ def predict_reservations(
 
 
 # ============================================================
-# 13. EVALUATION METRICS
+# 14. CLASSIFICATION EVALUATION
 # ============================================================
 
 def evaluate_predictions(y_true, y_pred, probabilities):
@@ -745,9 +833,7 @@ def evaluate_predictions(y_true, y_pred, probabilities):
         )
 
     if len(y_true) == 0:
-        raise ValueError(
-            "Tidak ada label aktual untuk evaluasi."
-        )
+        raise ValueError("Tidak ada label aktual untuk evaluasi.")
 
     if not set(np.unique(y_true)).issubset({0, 1}):
         raise ValueError(
@@ -832,8 +918,8 @@ def display_evaluation(y_true, result):
     st.subheader("Evaluation Metrics")
 
     st.info(
-        "Metrik dihitung dengan membandingkan prediksi "
-        "model terhadap label aktual is_canceled."
+        "Metrik dihitung dengan membandingkan prediksi model "
+        "terhadap label aktual is_canceled."
     )
 
     c1, c2, c3, c4 = st.columns(4)
@@ -933,7 +1019,7 @@ def display_evaluation(y_true, result):
 
 
 # ============================================================
-# 14. EXPERIMENT FIGURES
+# 15. EXPERIMENT FIGURES
 # ============================================================
 
 def display_experiment_figures():
@@ -973,14 +1059,13 @@ def display_experiment_figures():
             )
 
     if not found:
-
         st.info(
             "Belum ada gambar eksperimen pada results/figures."
         )
 
 
 # ============================================================
-# 15. MODEL METRICS DISPLAY
+# 16. MODEL METRICS DISPLAY
 # ============================================================
 
 def display_model_metrics():
@@ -988,11 +1073,9 @@ def display_model_metrics():
     metrics = load_metrics()
 
     if metrics is None:
-
         st.warning(
             "File model_comparison_test.csv belum ditemukan."
         )
-
         return
 
     st.subheader("Performance Comparison")
@@ -1006,7 +1089,6 @@ def display_model_metrics():
     numeric = metrics.copy()
 
     for column in numeric.columns:
-
         numeric[column] = pd.to_numeric(
             numeric[column],
             errors="coerce"
@@ -1030,7 +1112,7 @@ def display_model_metrics():
 
 
 # ============================================================
-# 16. SHAP DISPLAY
+# 17. SHAP DISPLAY
 # ============================================================
 
 def display_shap():
@@ -1052,25 +1134,14 @@ def display_shap():
         )
 
     shap_values_path = SHAP_DIR / "fnn_shap_values.npy"
-
-    feature_names_path = (
-        SHAP_DIR / "shap_feature_names.json"
-    )
+    feature_names_path = SHAP_DIR / "shap_feature_names.json"
 
     if not shap_values_path.exists():
-
-        st.warning(
-            "fnn_shap_values.npy tidak ditemukan."
-        )
-
+        st.warning("fnn_shap_values.npy tidak ditemukan.")
         return
 
     if not feature_names_path.exists():
-
-        st.warning(
-            "shap_feature_names.json tidak ditemukan."
-        )
-
+        st.warning("shap_feature_names.json tidak ditemukan.")
         return
 
     try:
@@ -1082,46 +1153,34 @@ def display_shap():
             "r",
             encoding="utf-8"
         ) as file:
-
             feature_names = json.load(file)
 
         if shap_values.ndim == 3:
 
             if shap_values.shape[-1] == 1:
-
                 shap_values = shap_values[..., 0]
 
             else:
-
                 st.warning(
                     "Format SHAP memiliki beberapa output. "
                     "Periksa artefak SHAP."
                 )
-
                 return
 
         if shap_values.ndim != 2:
-
-            st.warning(
-                "Dimensi SHAP tidak valid."
-            )
-
+            st.warning("Dimensi SHAP tidak valid.")
             return
 
         if shap_values.shape[1] != len(feature_names):
-
             st.warning(
                 "Jumlah fitur SHAP tidak sesuai feature names."
             )
-
             return
 
         if not np.isfinite(shap_values).all():
-
             st.warning(
                 "SHAP values mengandung nilai tidak valid."
             )
-
             return
 
         importance = np.mean(
@@ -1160,22 +1219,17 @@ def display_shap():
         )
 
     except Exception as error:
-
-        st.error(
-            f"Gagal membaca artefak SHAP: {error}"
-        )
+        st.error(f"Gagal membaca artefak SHAP: {error}")
 
 
 # ============================================================
-# 17. SINGLE PREDICTION FORM
+# 18. SINGLE PREDICTION FORM
 # ============================================================
 
 def single_prediction_form(metadata, reference_data):
 
     raw_columns = metadata["raw_feature_columns"]
-
     numeric_columns = metadata["numeric_columns"]
-
     categorical_columns = metadata["categorical_columns"]
 
     input_values = {}
@@ -1210,10 +1264,7 @@ def single_prediction_form(metadata, reference_data):
                         ).dropna()
 
                         if not series.empty:
-
-                            default_value = float(
-                                series.median()
-                            )
+                            default_value = float(series.median())
 
                     input_values[feature] = st.number_input(
                         feature,
@@ -1275,18 +1326,14 @@ def single_prediction_form(metadata, reference_data):
 
 
 # ============================================================
-# 18. LOAD APPLICATION COMPONENTS
+# 19. LOAD APPLICATION COMPONENTS
 # ============================================================
 
 try:
 
     metadata = load_metadata()
 
-    (
-        preprocessor,
-        fnn_model,
-        tabnet_model
-    ) = load_models()
+    preprocessor, fnn_model, tabnet_model = load_models()
 
     reference_data = load_reference_data()
 
@@ -1298,41 +1345,15 @@ except Exception as error:
 
     st.exception(error)
 
-    st.markdown(
-        """
-        **Periksa struktur folder repository:**
-
-        ```text
-        artifacts/
-        ├── metadata/
-        │   └── feature_metadata.json
-        ├── models/
-        │   ├── fnn_model.keras
-        │   └── tabnet_model.zip
-        ├── preprocessors/
-        │   └── preprocessor.joblib
-        └── shap/
-            ├── fnn_shap_values.npy
-            ├── shap_background_raw.csv
-            ├── shap_explain_samples_raw.csv
-            └── shap_feature_names.json
-        ```
-        """
-    )
-
     st.stop()
 
 
 # ============================================================
-# 19. SIDEBAR NAVIGATION
+# 20. SIDEBAR NAVIGATION
 # ============================================================
 
 st.sidebar.markdown("## 🏨 HOTEL ANALYTICS")
-
-st.sidebar.caption(
-    "FNN | TabNet | Explainable AI"
-)
-
+st.sidebar.caption("FNN | TabNet | Explainable AI")
 st.sidebar.markdown("---")
 
 page = st.sidebar.radio(
@@ -1348,7 +1369,6 @@ page = st.sidebar.radio(
 )
 
 st.sidebar.markdown("---")
-
 st.sidebar.markdown("### Model Configuration")
 
 st.sidebar.write(
@@ -1359,13 +1379,11 @@ st.sidebar.write(
     f"Raw Features: {len(metadata['raw_feature_columns'])}"
 )
 
-st.sidebar.write(
-    "Available Models: FNN and TabNet"
-)
+st.sidebar.write("Available Models: FNN and TabNet")
 
 
 # ============================================================
-# 20. DASHBOARD
+# 21. DASHBOARD
 # ============================================================
 
 if page == "Dashboard":
@@ -1373,8 +1391,7 @@ if page == "Dashboard":
     st.title("Dashboard Overview")
 
     st.write(
-        "Ringkasan eksperimen klasifikasi pembatalan "
-        "reservasi hotel."
+        "Ringkasan eksperimen klasifikasi pembatalan reservasi hotel."
     )
 
     col1, col2, col3, col4 = st.columns(4)
@@ -1400,18 +1417,15 @@ if page == "Dashboard":
     )
 
     st.markdown("---")
-
     display_model_metrics()
 
     st.markdown("---")
-
     st.subheader("Experiment Visualizations")
-
     display_experiment_figures()
 
 
 # ============================================================
-# 21. SINGLE RESERVATION PREDICTION
+# 22. SINGLE PREDICTION
 # ============================================================
 
 elif page == "Prediksi Reservasi":
@@ -1422,11 +1436,7 @@ elif page == "Prediksi Reservasi":
         "Prediksi kemungkinan pembatalan satu reservasi hotel."
     )
 
-    (
-        submitted,
-        input_df,
-        selected_model
-    ) = single_prediction_form(
+    submitted, input_df, selected_model = single_prediction_form(
         metadata,
         reference_data
     )
@@ -1453,20 +1463,18 @@ elif page == "Prediksi Reservasi":
             )
 
             st.markdown("---")
-
             st.subheader("Prediction Result")
 
             if prediction == 1:
 
                 st.error(
-                    "⚠️ Prediksi: Reservasi berpotensi dibatalkan."
+                    "Prediksi: Reservasi berpotensi dibatalkan."
                 )
 
             else:
 
                 st.success(
-                    "✅ Prediksi: Reservasi diperkirakan "
-                    "tidak dibatalkan."
+                    "Prediksi: Reservasi diperkirakan tidak dibatalkan."
                 )
 
             col1, col2 = st.columns(2)
@@ -1478,8 +1486,7 @@ elif page == "Prediksi Reservasi":
 
             col2.metric(
                 "Predicted Class",
-                "Canceled (1)"
-                if prediction == 1
+                "Canceled (1)" if prediction == 1
                 else "Not Canceled (0)"
             )
 
@@ -1499,10 +1506,7 @@ elif page == "Prediksi Reservasi":
                         1 - probability
                     ]
                 },
-                index=[
-                    "Canceled",
-                    "Not Canceled"
-                ]
+                index=["Canceled", "Not Canceled"]
             )
 
             st.subheader("Prediction Probability")
@@ -1513,21 +1517,17 @@ elif page == "Prediksi Reservasi":
             )
 
             with st.expander("View Input Data"):
-
                 st.dataframe(
                     input_df,
                     use_container_width=True
                 )
 
         except Exception as error:
-
-            st.error(
-                f"Prediksi gagal: {error}"
-            )
+            st.error(f"Prediksi gagal: {error}")
 
 
 # ============================================================
-# 22. BATCH PREDICTION
+# 23. BATCH PREDICTION AND EVALUATION
 # ============================================================
 
 elif page == "Prediksi Batch CSV":
@@ -1535,8 +1535,8 @@ elif page == "Prediksi Batch CSV":
     st.title("Batch Prediction and Evaluation")
 
     st.write(
-        "Unggah dataset reservasi hotel untuk melakukan "
-        "prediksi batch atau evaluasi model."
+        "Unggah CSV reservasi untuk melakukan prediksi "
+        "atau evaluasi menggunakan label aktual."
     )
 
     raw_columns = metadata["raw_feature_columns"]
@@ -1558,17 +1558,15 @@ elif page == "Prediksi Batch CSV":
         )
 
     st.download_button(
-        "📥 Download CSV Template",
-        data=template_df.to_csv(
-            index=False
-        ).encode("utf-8"),
+        "Download CSV Template",
+        data=template_df.to_csv(index=False).encode("utf-8"),
         file_name="batch_prediction_template.csv",
         mime="text/csv"
     )
 
     st.caption(
-        "Template menggunakan fitur mentah sebelum preprocessing. "
-        "Dataset original juga dapat diunggah langsung."
+        "Gunakan fitur mentah sebelum preprocessing. "
+        "Dataset original Hotel Booking Demand juga dapat diunggah."
     )
 
     selected_model = st.selectbox(
@@ -1590,13 +1588,9 @@ elif page == "Prediksi Batch CSV":
             batch_df = pd.read_csv(uploaded_file)
 
             if batch_df.empty:
-
-                raise ValueError(
-                    "CSV tidak memiliki data."
-                )
+                raise ValueError("CSV tidak memiliki data.")
 
             if batch_df.columns.duplicated().any():
-
                 raise ValueError(
                     "CSV memiliki nama kolom duplikat."
                 )
@@ -1608,19 +1602,18 @@ elif page == "Prediksi Batch CSV":
                 use_container_width=True
             )
 
-            # ----------------------------------------------------
-            # A. EXTRACT ACTUAL TARGET
-            # ----------------------------------------------------
+            # ------------------------------------------------
+            # A. TARGET SEPARATION
+            # ------------------------------------------------
 
             has_target = TARGET in batch_df.columns
 
             if has_target:
 
                 st.info(
-                    "Kolom is_canceled ditemukan. Aplikasi akan "
-                    "menggunakannya sebagai label aktual untuk "
-                    "evaluasi. Kolom target tidak akan diberikan "
-                    "kepada model."
+                    "Kolom is_canceled ditemukan. Kolom ini "
+                    "digunakan sebagai label aktual evaluasi, "
+                    "bukan sebagai input model."
                 )
 
                 y_true_series = pd.to_numeric(
@@ -1629,14 +1622,12 @@ elif page == "Prediksi Batch CSV":
                 )
 
                 if y_true_series.isna().any():
-
                     raise ValueError(
                         "Kolom is_canceled memiliki nilai kosong "
                         "atau non-numerik."
                     )
 
                 if not y_true_series.isin([0, 1]).all():
-
                     raise ValueError(
                         "Kolom is_canceled hanya boleh berisi 0 dan 1."
                     )
@@ -1650,22 +1641,19 @@ elif page == "Prediksi Batch CSV":
             else:
 
                 y_true = None
-
                 prediction_input = batch_df.copy()
 
                 st.info(
                     "Kolom is_canceled tidak ditemukan. "
-                    "Aplikasi akan menjalankan prediksi saja. "
-                    "Metrik evaluasi tidak dapat dihitung."
+                    "Mode prediksi saja akan dijalankan."
                 )
 
-            # ----------------------------------------------------
-            # B. AUTOMATICALLY IGNORE ORIGINAL DATASET COLUMNS
-            # ----------------------------------------------------
+            # ------------------------------------------------
+            # B. IGNORE ORIGINAL DATASET COLUMNS
+            # ------------------------------------------------
 
             ignored_found = [
-                col
-                for col in IGNORED_COLUMNS
+                col for col in IGNORED_COLUMNS
                 if col in prediction_input.columns
             ]
 
@@ -1676,18 +1664,15 @@ elif page == "Prediksi Batch CSV":
                 )
 
                 st.warning(
-                    "Kolom berikut ditemukan pada dataset original "
-                    "dan otomatis diabaikan karena tidak digunakan "
-                    "sebagai fitur model: "
+                    "Kolom original berikut otomatis diabaikan: "
                     + ", ".join(ignored_found)
                 )
 
-            # ----------------------------------------------------
-            # C. VALIDATE FEATURES
-            # ----------------------------------------------------
+            # ------------------------------------------------
+            # C. FEATURE VALIDATION
+            # ------------------------------------------------
 
             expected_columns = set(raw_columns)
-
             provided_columns = set(prediction_input.columns)
 
             missing_columns = sorted(
@@ -1712,9 +1697,9 @@ elif page == "Prediksi Batch CSV":
                     + ", ".join(extra_columns)
                 )
 
-            # ----------------------------------------------------
+            # ------------------------------------------------
             # D. REORDER FEATURES
-            # ----------------------------------------------------
+            # ------------------------------------------------
 
             if not missing_columns and not extra_columns:
 
@@ -1723,25 +1708,25 @@ elif page == "Prediksi Batch CSV":
                 ].copy()
 
                 st.success(
-                    "Struktur dataset sesuai dengan fitur model. "
+                    "Struktur dataset sesuai. "
                     f"{len(raw_columns)} fitur siap diproses."
                 )
 
-                # ------------------------------------------------
-                # E. MISSING VALUE SUMMARY
-                # ------------------------------------------------
+                # --------------------------------------------
+                # E. MISSING VALUES
+                # --------------------------------------------
 
                 missing_summary = (
                     prediction_input.isna()
                     .sum()
-                    .loc[lambda values: values > 0]
+                    .loc[lambda x: x > 0]
                 )
 
                 if not missing_summary.empty:
 
                     st.warning(
-                        "Terdapat missing values. Nilai kosong "
-                        "akan ditangani oleh preprocessor hasil training, "
+                        "Dataset mengandung missing values. "
+                        "Nilai kosong akan ditangani oleh preprocessor "
                         "jika pipeline training memiliki imputasi."
                     )
 
@@ -1756,9 +1741,9 @@ elif page == "Prediksi Batch CSV":
                             use_container_width=True
                         )
 
-                # ------------------------------------------------
-                # F. RUN PREDICTION
-                # ------------------------------------------------
+                # --------------------------------------------
+                # F. RUN BATCH PREDICTION
+                # --------------------------------------------
 
                 if st.button(
                     "Run Batch Prediction",
@@ -1766,9 +1751,7 @@ elif page == "Prediksi Batch CSV":
                     use_container_width=True
                 ):
 
-                    with st.spinner(
-                        "Memproses prediksi..."
-                    ):
+                    with st.spinner("Memproses prediksi..."):
 
                         result = predict_reservations(
                             prediction_input,
@@ -1780,16 +1763,14 @@ elif page == "Prediksi Batch CSV":
                         )
 
                     st.success(
-                        f"Prediksi berhasil untuk "
-                        f"{len(result):,} reservasi."
+                        f"Prediksi berhasil untuk {len(result):,} reservasi."
                     )
 
-                    # --------------------------------------------
+                    # ----------------------------------------
                     # PREDICTION RESULTS
-                    # --------------------------------------------
+                    # ----------------------------------------
 
                     st.markdown("---")
-
                     st.subheader("Prediction Results")
 
                     if y_true is not None:
@@ -1803,8 +1784,7 @@ elif page == "Prediksi Batch CSV":
                         )
 
                         result["correct_prediction"] = (
-                            result["prediction"].to_numpy()
-                            == y_true
+                            result["prediction"].to_numpy() == y_true
                         )
 
                     st.dataframe(
@@ -1813,12 +1793,11 @@ elif page == "Prediksi Batch CSV":
                         hide_index=True
                     )
 
-                    # --------------------------------------------
+                    # ----------------------------------------
                     # PREDICTION SUMMARY
-                    # --------------------------------------------
+                    # ----------------------------------------
 
                     st.markdown("---")
-
                     st.subheader("Prediction Summary")
 
                     total = len(result)
@@ -1831,42 +1810,31 @@ elif page == "Prediksi Batch CSV":
                         (result["prediction"] == 0).sum()
                     )
 
-                    canceled_percentage = (
-                        canceled_count / total * 100
-                    )
+                    col1, col2, col3 = st.columns(3)
 
-                    not_canceled_percentage = (
-                        not_canceled_count / total * 100
-                    )
-
-                    c1, c2, c3 = st.columns(3)
-
-                    c1.metric(
+                    col1.metric(
                         "Total Reservations",
                         f"{total:,}"
                     )
 
-                    c2.metric(
+                    col2.metric(
                         "Predicted Canceled",
                         f"{canceled_count:,}",
-                        f"{canceled_percentage:.2f}%"
+                        f"{canceled_count / total:.2%}"
                     )
 
-                    c3.metric(
+                    col3.metric(
                         "Predicted Not Canceled",
                         f"{not_canceled_count:,}",
-                        f"{not_canceled_percentage:.2f}%"
+                        f"{not_canceled_count / total:.2%}"
                     )
 
-                    # --------------------------------------------
-                    # GRAPH 1: PREDICTION CLASS DISTRIBUTION
-                    # --------------------------------------------
+                    # ----------------------------------------
+                    # GRAPH 1: CLASS DISTRIBUTION
+                    # ----------------------------------------
 
                     st.markdown("---")
-
-                    st.subheader(
-                        "Prediction Class Distribution"
-                    )
+                    st.subheader("Prediction Class Distribution")
 
                     prediction_counts = pd.DataFrame(
                         {
@@ -1875,10 +1843,7 @@ elif page == "Prediksi Batch CSV":
                                 canceled_count
                             ]
                         },
-                        index=[
-                            "Not Canceled",
-                            "Canceled"
-                        ]
+                        index=["Not Canceled", "Canceled"]
                     )
 
                     st.bar_chart(
@@ -1886,12 +1851,11 @@ elif page == "Prediksi Batch CSV":
                         use_container_width=True
                     )
 
-                    # --------------------------------------------
+                    # ----------------------------------------
                     # GRAPH 2: PROBABILITY DISTRIBUTION
-                    # --------------------------------------------
+                    # ----------------------------------------
 
                     st.markdown("---")
-
                     st.subheader(
                         "Cancellation Probability Distribution"
                     )
@@ -1934,12 +1898,11 @@ elif page == "Prediksi Batch CSV":
                         use_container_width=True
                     )
 
-                    # --------------------------------------------
+                    # ----------------------------------------
                     # PROBABILITY STATISTICS
-                    # --------------------------------------------
+                    # ----------------------------------------
 
                     st.markdown("---")
-
                     st.subheader("Probability Statistics")
 
                     c1, c2, c3 = st.columns(3)
@@ -1959,17 +1922,14 @@ elif page == "Prediksi Batch CSV":
                         f"{probability_values.min():.2%}"
                     )
 
-                    # --------------------------------------------
-                    # ACTUAL VS PREDICTED
-                    # --------------------------------------------
+                    # ----------------------------------------
+                    # ACTUAL VS PREDICTED AND EVALUATION
+                    # ----------------------------------------
 
                     if y_true is not None:
 
                         st.markdown("---")
-
-                        st.subheader(
-                            "Actual vs Predicted Distribution"
-                        )
+                        st.subheader("Actual vs Predicted Distribution")
 
                         actual_counts = (
                             pd.Series(y_true)
@@ -1994,10 +1954,7 @@ elif page == "Prediksi Batch CSV":
                                     predicted_counts.loc[1]
                                 ]
                             },
-                            index=[
-                                "Not Canceled",
-                                "Canceled"
-                            ]
+                            index=["Not Canceled", "Canceled"]
                         )
 
                         st.bar_chart(
@@ -2005,11 +1962,7 @@ elif page == "Prediksi Batch CSV":
                             use_container_width=True
                         )
 
-                        # ----------------------------------------
-                        # CLASSIFICATION EVALUATION
-                        # ----------------------------------------
-
-                        batch_metrics = display_evaluation(
+                        display_evaluation(
                             y_true,
                             result
                         )
@@ -2018,9 +1971,7 @@ elif page == "Prediksi Batch CSV":
                             result["correct_prediction"].sum()
                         )
 
-                        incorrect_count = (
-                            total - correct_count
-                        )
+                        incorrect_count = total - correct_count
 
                         c1, c2 = st.columns(2)
 
@@ -2036,25 +1987,21 @@ elif page == "Prediksi Batch CSV":
 
                     else:
 
-                        st.markdown("---")
-
                         st.info(
-                            "Evaluasi klasifikasi tidak ditampilkan "
-                            "karena CSV tidak memiliki label aktual "
-                            "is_canceled. Untuk memperoleh Accuracy, "
-                            "Precision, Recall, F1-score, ROC-AUC, "
-                            "dan Confusion Matrix, unggah dataset "
-                            "yang memiliki label aktual."
+                            "Metrik Accuracy, Precision, Recall, "
+                            "F1-score, ROC-AUC, dan Confusion Matrix "
+                            "tidak dapat dihitung tanpa label aktual "
+                            "is_canceled."
                         )
 
-                    # --------------------------------------------
-                    # DOWNLOAD RESULTS
-                    # --------------------------------------------
+                    # ----------------------------------------
+                    # DOWNLOAD
+                    # ----------------------------------------
 
                     st.markdown("---")
 
                     st.download_button(
-                        "📥 Download Prediction Results",
+                        "Download Prediction Results",
                         data=result.to_csv(
                             index=False
                         ).encode("utf-8"),
@@ -2074,7 +2021,7 @@ elif page == "Prediksi Batch CSV":
 
 
 # ============================================================
-# 23. MODEL COMPARISON
+# 24. MODEL COMPARISON
 # ============================================================
 
 elif page == "Perbandingan Model":
@@ -2082,19 +2029,18 @@ elif page == "Perbandingan Model":
     st.title("Model Performance Comparison")
 
     st.write(
-        "Perbandingan performa Feedforward Neural Network "
-        "dan TabNet berdasarkan hasil evaluasi test set."
+        "Perbandingan performa FNN dan TabNet "
+        "berdasarkan hasil evaluasi test set."
     )
 
     display_model_metrics()
 
     st.markdown("---")
-
     display_experiment_figures()
 
 
 # ============================================================
-# 24. EXPLAINABLE AI
+# 25. EXPLAINABLE AI
 # ============================================================
 
 elif page == "Explainable AI (SHAP)":
@@ -2110,7 +2056,7 @@ elif page == "Explainable AI (SHAP)":
 
 
 # ============================================================
-# 25. ABOUT PROJECT
+# 26. ABOUT PROJECT
 # ============================================================
 
 elif page == "Tentang Proyek":
@@ -2163,12 +2109,11 @@ elif page == "Tentang Proyek":
     )
 
     with st.expander("View Feature Metadata"):
-
         st.json(metadata)
 
 
 # ============================================================
-# 26. FOOTER
+# 27. FOOTER
 # ============================================================
 
 st.markdown("---")
