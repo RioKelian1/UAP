@@ -1,11 +1,26 @@
 
 import json
-import sys
-import importlib.util
 import warnings
 from pathlib import Path
 
 import streamlit as st
+import numpy as np
+import pandas as pd
+import joblib
+import tensorflow as tf
+
+from pytorch_tabnet.tab_model import TabNetClassifier
+
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    average_precision_score,
+    confusion_matrix,
+    classification_report
+)
 
 # ============================================================
 # 1. PAGE CONFIGURATION
@@ -19,44 +34,7 @@ st.set_page_config(
 )
 
 # ============================================================
-# 2. DEPENDENCY IMPORTS
-# ============================================================
-
-try:
-    import joblib
-except Exception as error:
-    st.error("Gagal mengimpor library joblib.")
-    st.write("Python version:", sys.version)
-    st.write("Python executable:", sys.executable)
-
-    try:
-        st.write(
-            "Joblib module location:",
-            importlib.util.find_spec("joblib")
-        )
-    except Exception as diagnostic_error:
-        st.write("Diagnostic error:", str(diagnostic_error))
-
-    st.exception(error)
-    st.stop()
-
-try:
-    import numpy as np
-    import pandas as pd
-    import tensorflow as tf
-
-    from pytorch_tabnet.tab_model import TabNetClassifier
-
-except Exception as error:
-    st.error("Gagal mengimpor salah satu dependency aplikasi.")
-    st.write("Python version:", sys.version)
-    st.write("Python executable:", sys.executable)
-    st.exception(error)
-    st.stop()
-
-
-# ============================================================
-# 3. PATH CONFIGURATION
+# 2. PATH CONFIGURATION
 # ============================================================
 
 ROOT = Path(__file__).resolve().parent
@@ -65,7 +43,6 @@ ARTIFACTS = ROOT / "artifacts"
 RESULTS = ROOT / "results"
 
 METADATA_PATH = ARTIFACTS / "metadata" / "feature_metadata.json"
-INTEGRATION_PATH = ARTIFACTS / "metadata" / "streamlit_integration.json"
 
 FNN_PATH = ARTIFACTS / "models" / "fnn_model.keras"
 TABNET_PATH = ARTIFACTS / "models" / "tabnet_model.zip"
@@ -75,16 +52,16 @@ PREPROCESSOR_PATH = (
 )
 
 SHAP_DIR = ARTIFACTS / "shap"
+FIGURE_DIR = RESULTS / "figures"
 
 METRICS_PATH = (
     RESULTS / "metrics" / "model_comparison_test.csv"
 )
 
-FIGURE_DIR = RESULTS / "figures"
-
+TARGET = "is_canceled"
 
 # ============================================================
-# 4. CUSTOM CSS - HIGH CONTRAST
+# 3. CUSTOM CSS
 # ============================================================
 
 st.markdown(
@@ -94,8 +71,6 @@ st.markdown(
     :root {
         color-scheme: light;
     }
-
-    /* Main background */
 
     .stApp,
     [data-testid="stAppViewContainer"],
@@ -110,13 +85,10 @@ st.markdown(
         padding-bottom: 3rem;
     }
 
-    /* Main typography */
-
     [data-testid="stMain"] p,
     [data-testid="stMain"] li,
     [data-testid="stMain"] label,
     [data-testid="stMain"] .stMarkdown,
-    [data-testid="stMain"] [data-testid="stCaptionContainer"],
     [data-testid="stMain"] [data-testid="stMarkdownContainer"] {
         color: #26313F !important;
         line-height: 1.7;
@@ -128,62 +100,22 @@ st.markdown(
     [data-testid="stMain"] h4 {
         color: #4B1721 !important;
         line-height: 1.3;
-        letter-spacing: -0.02em;
-        margin-top: 1.15rem;
-        margin-bottom: 0.65rem;
     }
 
-    [data-testid="stMain"] p {
-        margin-bottom: 0.85rem;
-    }
-
-    [data-testid="stMain"] hr {
-        margin: 1.5rem 0;
-        border-color: #DDE1E7;
-    }
-
-    /* Markdown lists */
-
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] ul,
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] ol {
-        color: #26313F !important;
-        padding-left: 1.55rem;
-        margin-top: 0.35rem;
-        margin-bottom: 0.9rem;
-    }
-
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] li,
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] li p {
-        color: #26313F !important;
-        line-height: 1.7;
-        margin-bottom: 0.35rem;
-    }
-
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] li::marker {
+    [data-testid="stMain"] li::marker {
         color: #681B2A !important;
         font-weight: 800;
     }
 
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] strong,
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] b {
+    [data-testid="stMain"] strong,
+    [data-testid="stMain"] b {
         color: #35131B !important;
         font-weight: 800 !important;
     }
 
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] a {
+    [data-testid="stMain"] a {
         color: #7A2032 !important;
-        text-decoration: underline;
-        text-underline-offset: 2px;
     }
-
-    [data-testid="stMain"] [data-testid="stMarkdownContainer"] code {
-        color: #5A1727 !important;
-        background: #F0E7E9 !important;
-        border-radius: 4px;
-        padding: 0.1rem 0.3rem;
-    }
-
-    /* Header */
 
     .main-header {
         background: linear-gradient(
@@ -193,29 +125,23 @@ st.markdown(
             #8B3544 100%
         );
         padding: 30px 34px;
-        border: 1px solid #7B2A39;
         border-radius: 16px;
-        margin: 0 0 28px 0;
-        box-shadow: 0 8px 22px rgba(62, 16, 25, 0.12);
+        margin-bottom: 28px;
+        box-shadow: 0 8px 22px rgba(62,16,25,0.12);
     }
 
     .main-header h1 {
         color: #FFFFFF !important;
         font-size: clamp(1.55rem, 2.5vw, 2rem);
         font-weight: 800 !important;
-        line-height: 1.25;
         margin: 0 0 10px 0;
     }
 
     .main-header p {
         color: #FFFFFF !important;
-        font-size: 0.98rem;
         font-weight: 700 !important;
-        line-height: 1.6;
         margin: 0;
     }
-
-    /* Sidebar */
 
     section[data-testid="stSidebar"] {
         background: linear-gradient(
@@ -223,7 +149,6 @@ st.markdown(
             #641B29 0%,
             #3D1019 100%
         );
-        border-right: 1px solid #57202A;
     }
 
     section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"],
@@ -232,41 +157,25 @@ st.markdown(
     section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2,
     section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h3,
     section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li,
-    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li p,
     section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] strong,
     section[data-testid="stSidebar"] label,
     section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
         color: #FFFFFF !important;
     }
 
-    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li::marker {
+    section[data-testid="stSidebar"] a {
         color: #FFDCE3 !important;
-        font-weight: 800;
-    }
-
-    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] a {
-        color: #FFDCE3 !important;
-        text-decoration: underline;
-    }
-
-    section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
-        color: #F0DDE1 !important;
     }
 
     section[data-testid="stSidebar"] hr {
         border-color: rgba(255,255,255,0.25);
     }
 
-    /* Inputs */
-
-    section[data-testid="stSidebar"] input,
-    section[data-testid="stSidebar"] textarea,
-    section[data-testid="stSidebar"] [data-baseweb="select"] *,
-    section[data-testid="stSidebar"] [data-testid="stNumberInput"] input,
     [data-testid="stMain"] input,
     [data-testid="stMain"] textarea,
     [data-testid="stMain"] [data-baseweb="select"] *,
-    [data-testid="stMain"] [data-testid="stNumberInput"] input {
+    section[data-testid="stSidebar"] input,
+    section[data-testid="stSidebar"] [data-baseweb="select"] * {
         color: #202633 !important;
     }
 
@@ -276,20 +185,18 @@ st.markdown(
         background-color: #FFFFFF;
     }
 
-    /* Metric cards */
-
     div[data-testid="stMetric"] {
         background: #FFFFFF;
         border: 1px solid #E1E4E9;
         border-radius: 13px;
         padding: 17px 19px;
-        box-shadow: 0 2px 8px rgba(25, 35, 50, 0.04);
+        box-shadow: 0 2px 8px rgba(25,35,50,0.04);
     }
 
     div[data-testid="stMetric"] label,
     div[data-testid="stMetric"] [data-testid="stMetricLabel"] {
         color: #596273 !important;
-        font-weight: 650 !important;
+        font-weight: 700 !important;
     }
 
     div[data-testid="stMetric"] [data-testid="stMetricValue"] {
@@ -297,14 +204,12 @@ st.markdown(
         font-weight: 800 !important;
     }
 
-    /* Buttons */
-
     div[data-testid="stButton"] button,
     div[data-testid="stDownloadButton"] button,
     div[data-testid="stFormSubmitButton"] button {
         border-radius: 9px;
         min-height: 2.55rem;
-        font-weight: 700 !important;
+        font-weight: 800 !important;
     }
 
     div[data-testid="stButton"] button[kind="primary"],
@@ -313,50 +218,34 @@ st.markdown(
         border: 1px solid #681B2A !important;
         color: #FFFFFF !important;
         font-weight: 800 !important;
-        border-radius: 9px;
-        min-height: 2.7rem;
     }
 
-    div[data-testid="stButton"] button[kind="primary"] p,
-    div[data-testid="stButton"] button[kind="primary"] span,
-    div[data-testid="stFormSubmitButton"] button[kind="primary"] p,
-    div[data-testid="stFormSubmitButton"] button[kind="primary"] span {
+    div[data-testid="stButton"] button[kind="primary"] *,
+    div[data-testid="stFormSubmitButton"] button[kind="primary"] * {
         color: #FFFFFF !important;
         font-weight: 800 !important;
     }
 
-    div[data-testid="stButton"] button[kind="primary"]:hover,
-    div[data-testid="stFormSubmitButton"] button[kind="primary"]:hover {
-        background: #48131E !important;
-        border-color: #48131E !important;
-        color: #FFFFFF !important;
-    }
-
-    /* Alerts: uniform dark background and white bold text */
+    /* Alerts: white bold text on dark backgrounds */
 
     div[data-testid="stAlert"] {
         background: #243244 !important;
         border: 1px solid #34465B !important;
         border-radius: 11px;
-        line-height: 1.6;
     }
 
     div[data-testid="stAlert"] p,
     div[data-testid="stAlert"] span,
     div[data-testid="stAlert"] div,
-    div[data-testid="stAlert"] strong,
-    div[data-testid="stAlert"] [data-testid="stMarkdownContainer"] {
+    div[data-testid="stAlert"] strong {
         color: #FFFFFF !important;
         font-weight: 800 !important;
     }
-
-    /* Expanders */
 
     [data-testid="stExpander"] {
         background: #FFFFFF;
         border: 1px solid #D8DDE5;
         border-radius: 11px;
-        margin: 0.55rem 0;
     }
 
     [data-testid="stExpander"] summary,
@@ -364,8 +253,6 @@ st.markdown(
         color: #26313F !important;
         font-weight: 700 !important;
     }
-
-    /* Tables */
 
     div[data-testid="stDataFrame"],
     div[data-testid="stTable"] {
@@ -375,13 +262,10 @@ st.markdown(
         background: #FFFFFF;
     }
 
-    /* Footer */
-
     .footer {
         text-align: center;
         color: #667085;
         font-size: 0.82rem;
-        line-height: 1.6;
         padding: 22px 0 10px 0;
     }
 
@@ -394,9 +278,8 @@ st.markdown(
     unsafe_allow_html=True
 )
 
-
 # ============================================================
-# 5. HEADER
+# 4. HEADER
 # ============================================================
 
 st.markdown(
@@ -413,9 +296,8 @@ st.markdown(
     unsafe_allow_html=True
 )
 
-
 # ============================================================
-# 6. LOAD AND VALIDATE METADATA
+# 5. LOAD METADATA
 # ============================================================
 
 @st.cache_data
@@ -426,11 +308,7 @@ def load_metadata():
             f"Metadata tidak ditemukan: {METADATA_PATH}"
         )
 
-    with open(
-        METADATA_PATH,
-        "r",
-        encoding="utf-8"
-    ) as file:
+    with open(METADATA_PATH, "r", encoding="utf-8") as file:
         metadata = json.load(file)
 
     required_keys = [
@@ -444,7 +322,7 @@ def load_metadata():
     for key in required_keys:
         if key not in metadata:
             raise KeyError(
-                f"Metadata tidak memiliki key wajib: {key}"
+                f"Metadata tidak memiliki key: {key}"
             )
 
     raw_columns = metadata["raw_feature_columns"]
@@ -452,75 +330,42 @@ def load_metadata():
     categorical_columns = metadata["categorical_columns"]
 
     if not isinstance(raw_columns, list) or not raw_columns:
-        raise ValueError(
-            "raw_feature_columns harus berupa list "
-            "dan tidak boleh kosong."
-        )
+        raise ValueError("raw_feature_columns tidak valid.")
 
     if len(raw_columns) != len(set(raw_columns)):
-        raise ValueError(
-            "Terdapat nama fitur duplikat pada raw_feature_columns."
-        )
-
-    if not isinstance(numeric_columns, list):
-        raise ValueError("numeric_columns harus berupa list.")
-
-    if not isinstance(categorical_columns, list):
-        raise ValueError("categorical_columns harus berupa list.")
+        raise ValueError("Terdapat fitur duplikat.")
 
     if set(numeric_columns) & set(categorical_columns):
         raise ValueError(
-            "Ada fitur yang terdaftar sebagai numerik "
-            "dan kategorikal sekaligus."
+            "Fitur numerik dan kategorikal saling tumpang tindih."
         )
 
-    defined_columns = (
-        set(numeric_columns) | set(categorical_columns)
-    )
+    defined_columns = set(numeric_columns) | set(categorical_columns)
 
-    undefined_columns = set(raw_columns) - defined_columns
-
-    if undefined_columns:
+    if defined_columns != set(raw_columns):
         raise ValueError(
-            "Tipe fitur belum didefinisikan: "
-            f"{sorted(undefined_columns)}"
-        )
-
-    extra_defined_columns = defined_columns - set(raw_columns)
-
-    if extra_defined_columns:
-        raise ValueError(
-            "Metadata memiliki fitur yang tidak terdapat "
-            "dalam raw_feature_columns: "
-            f"{sorted(extra_defined_columns)}"
+            "Daftar fitur numerik/kategorikal tidak sesuai "
+            "dengan raw_feature_columns."
         )
 
     threshold = float(metadata["threshold"])
 
     if not 0 <= threshold <= 1:
-        raise ValueError(
-            "Threshold harus berada pada rentang 0 sampai 1."
-        )
+        raise ValueError("Threshold harus antara 0 dan 1.")
 
-    transformed_feature_count = int(
-        metadata["transformed_feature_count"]
-    )
+    feature_count = int(metadata["transformed_feature_count"])
 
-    if transformed_feature_count <= 0:
-        raise ValueError(
-            "transformed_feature_count harus lebih besar dari nol."
-        )
+    if feature_count <= 0:
+        raise ValueError("Jumlah transformed features tidak valid.")
 
     metadata["threshold"] = threshold
-    metadata["transformed_feature_count"] = (
-        transformed_feature_count
-    )
+    metadata["transformed_feature_count"] = feature_count
 
     return metadata
 
 
 # ============================================================
-# 7. LOAD MODEL AND PREPROCESSOR
+# 6. LOAD MODELS AND PREPROCESSOR
 # ============================================================
 
 @st.cache_resource
@@ -532,21 +377,14 @@ def load_models():
         PREPROCESSOR_PATH
     ]
 
-    missing_files = [
-        str(path.relative_to(ROOT))
-        for path in required_files
-        if not path.exists()
-    ]
+    missing = [str(p) for p in required_files if not p.exists()]
 
-    if missing_files:
+    if missing:
         raise FileNotFoundError(
-            "File artefak belum lengkap:\n"
-            + "\n".join(missing_files)
+            "Artefak berikut tidak ditemukan:\n" + "\n".join(missing)
         )
 
-    preprocessor = joblib.load(
-        PREPROCESSOR_PATH
-    )
+    preprocessor = joblib.load(PREPROCESSOR_PATH)
 
     fnn_model = tf.keras.models.load_model(
         FNN_PATH,
@@ -554,63 +392,46 @@ def load_models():
     )
 
     tabnet_model = TabNetClassifier()
-
-    tabnet_model.load_model(
-        str(TABNET_PATH)
-    )
+    tabnet_model.load_model(str(TABNET_PATH))
 
     return preprocessor, fnn_model, tabnet_model
 
 
 # ============================================================
-# 8. LOAD REFERENCE DATA
+# 7. LOAD REFERENCE DATA
 # ============================================================
 
 @st.cache_data
 def load_reference_data():
 
-    reference_files = [
+    paths = [
         SHAP_DIR / "shap_background_raw.csv",
         SHAP_DIR / "shap_explain_samples_raw.csv"
     ]
 
     frames = []
 
-    for path in reference_files:
-
-        if not path.exists():
-            continue
-
-        try:
-            frame = pd.read_csv(path)
-
-            if not frame.empty:
-                frames.append(frame)
-
-        except Exception as error:
-            warnings.warn(
-                f"Gagal membaca {path.name}: {error}"
-            )
+    for path in paths:
+        if path.exists():
+            try:
+                frame = pd.read_csv(path)
+                if not frame.empty:
+                    frames.append(frame)
+            except Exception as error:
+                warnings.warn(str(error))
 
     if not frames:
         return pd.DataFrame()
 
-    reference_data = pd.concat(
-        frames,
-        ignore_index=True
-    )
-
-    reference_data = (
-        reference_data
+    return (
+        pd.concat(frames, ignore_index=True)
         .drop_duplicates()
         .reset_index(drop=True)
     )
 
-    return reference_data
-
 
 # ============================================================
-# 9. LOAD MODEL METRICS
+# 8. LOAD EXPERIMENT METRICS
 # ============================================================
 
 @st.cache_data
@@ -624,62 +445,52 @@ def load_metrics():
     if metrics.empty:
         return None
 
-    unnamed_columns = [
-        column
-        for column in metrics.columns
-        if str(column).lower().startswith("unnamed:")
+    metrics = metrics.loc[
+        :,
+        ~metrics.columns.astype(str).str.lower().str.startswith("unnamed:")
     ]
-
-    if unnamed_columns:
-        metrics = metrics.drop(columns=unnamed_columns)
 
     return metrics
 
 
 # ============================================================
-# 10. PREPROCESSING AND PREDICTION
+# 9. DATA VALIDATION AND PREPROCESSING
 # ============================================================
 
 def prepare_input_data(input_data, metadata):
 
     if not isinstance(input_data, pd.DataFrame):
-        raise TypeError(
-            "Input prediksi harus berupa pandas DataFrame."
-        )
+        raise TypeError("Input harus berupa pandas DataFrame.")
 
     if input_data.empty:
-        raise ValueError("Data input tidak boleh kosong.")
+        raise ValueError("Dataset input kosong.")
+
+    if input_data.columns.duplicated().any():
+        duplicated = input_data.columns[
+            input_data.columns.duplicated()
+        ].tolist()
+
+        raise ValueError(
+            f"Terdapat nama kolom duplikat: {duplicated}"
+        )
 
     raw_columns = metadata["raw_feature_columns"]
 
     missing_columns = [
-        column
-        for column in raw_columns
-        if column not in input_data.columns
-    ]
-
-    extra_columns = [
-        column
-        for column in input_data.columns
-        if column not in raw_columns
+        col for col in raw_columns
+        if col not in input_data.columns
     ]
 
     if missing_columns:
         raise ValueError(
-            "Kolom input belum lengkap:\n"
+            "Kolom fitur belum lengkap:\n"
             + ", ".join(missing_columns)
         )
 
-    if extra_columns:
-        raise ValueError(
-            "Terdapat kolom yang tidak dikenal:\n"
-            + ", ".join(extra_columns)
-        )
+    # Target dan kolom tambahan tidak boleh masuk ke model.
+    # Target hanya diproses terpisah untuk evaluasi.
 
     raw_data = input_data.loc[:, raw_columns].copy()
-
-    # Missing values tidak ditolak.
-    # Imputasi dilakukan oleh preprocessor hasil training.
 
     for column in metadata["numeric_columns"]:
 
@@ -689,11 +500,11 @@ def prepare_input_data(input_data, metadata):
                 errors="raise"
             )
 
-        except Exception:
+        except Exception as error:
             raise ValueError(
-                f"Kolom numerik '{column}' "
-                "mengandung nilai non-numerik."
-            )
+                f"Kolom numerik '{column}' memiliki nilai "
+                "non-numerik."
+            ) from error
 
     return raw_data
 
@@ -711,40 +522,34 @@ def transform_input(raw_data, metadata, preprocessor):
     )
 
     if transformed.ndim != 2:
-        raise ValueError(
-            "Hasil preprocessing harus berupa matriks "
-            "dua dimensi."
-        )
+        raise ValueError("Hasil preprocessing bukan matriks 2D.")
 
-    expected_features = metadata["transformed_feature_count"]
+    expected = metadata["transformed_feature_count"]
 
-    if transformed.shape[1] != expected_features:
+    if transformed.shape[1] != expected:
         raise ValueError(
             "Jumlah fitur hasil preprocessing tidak sesuai metadata. "
-            f"Expected={expected_features}, "
-            f"Actual={transformed.shape[1]}"
+            f"Expected={expected}, Actual={transformed.shape[1]}"
         )
 
     if not np.isfinite(transformed).all():
         raise ValueError(
-            "Hasil preprocessing mengandung nilai tidak valid."
+            "Hasil preprocessing mengandung nilai tidak valid. "
+            "Periksa imputasi dan transformasi fitur."
         )
 
     return transformed
 
 
 # ============================================================
-# 10A. FNN PROBABILITY
+# 10. MODEL PROBABILITIES
 # ============================================================
 
-def get_fnn_probabilities(fnn_model, transformed):
+def get_fnn_probabilities(model, transformed):
 
-    output = fnn_model.predict(
-        transformed,
-        verbose=0
+    output = np.asarray(
+        model.predict(transformed, verbose=0)
     )
-
-    output = np.asarray(output)
 
     if output.ndim == 2 and output.shape[1] == 1:
         probabilities = output[:, 0]
@@ -757,8 +562,7 @@ def get_fnn_probabilities(fnn_model, transformed):
 
     else:
         raise ValueError(
-            "Bentuk output FNN tidak dikenali. "
-            f"Shape output: {output.shape}"
+            f"Output FNN tidak dikenali: {output.shape}"
         )
 
     return np.asarray(
@@ -767,43 +571,23 @@ def get_fnn_probabilities(fnn_model, transformed):
     ).reshape(-1)
 
 
-# ============================================================
-# 10B. TABNET PROBABILITY
-# ============================================================
-
-def get_tabnet_probabilities(tabnet_model, transformed):
+def get_tabnet_probabilities(model, transformed):
 
     output = np.asarray(
-        tabnet_model.predict_proba(transformed)
+        model.predict_proba(transformed)
     )
 
     if output.ndim != 2:
+        raise ValueError("Output probabilitas TabNet tidak valid.")
+
+    classes = list(getattr(model, "classes_", []))
+
+    if 1 not in classes:
         raise ValueError(
-            "Output probabilitas TabNet tidak berbentuk "
-            "matriks dua dimensi."
+            "Kelas positif 1 tidak ditemukan pada TabNet."
         )
 
-    classes = getattr(tabnet_model, "classes_", None)
-
-    if classes is not None:
-
-        classes = list(classes)
-
-        if 1 not in classes:
-            raise ValueError(
-                "Kelas target 1 tidak ditemukan pada model TabNet."
-            )
-
-        positive_index = classes.index(1)
-
-    else:
-
-        if output.shape[1] != 2:
-            raise ValueError(
-                "Tidak dapat menentukan indeks kelas positif TabNet."
-            )
-
-        positive_index = 1
+    positive_index = classes.index(1)
 
     return np.asarray(
         output[:, positive_index],
@@ -812,7 +596,7 @@ def get_tabnet_probabilities(tabnet_model, transformed):
 
 
 # ============================================================
-# 10C. GENERAL RESERVATION PREDICTION
+# 11. GENERAL PREDICTION FUNCTION
 # ============================================================
 
 def predict_reservations(
@@ -850,28 +634,18 @@ def predict_reservations(
         )
 
     else:
-        raise ValueError(
-            "Model tidak dikenal. Pilih FNN atau TabNet."
-        )
+        raise ValueError("Model tidak dikenal.")
 
     if len(probabilities) != len(raw_data):
         raise ValueError(
-            "Jumlah hasil prediksi tidak sama dengan "
-            "jumlah data input."
+            "Jumlah prediksi tidak sama dengan jumlah data input."
         )
 
     if not np.isfinite(probabilities).all():
-        raise ValueError(
-            "Model menghasilkan probabilitas yang tidak valid."
-        )
+        raise ValueError("Probabilitas model tidak valid.")
 
-    if (
-        np.any(probabilities < 0)
-        or np.any(probabilities > 1)
-    ):
-        raise ValueError(
-            "Probabilitas model berada di luar rentang 0 sampai 1."
-        )
+    if np.any(probabilities < 0) or np.any(probabilities > 1):
+        raise ValueError("Probabilitas berada di luar rentang 0–1.")
 
     threshold = metadata["threshold"]
 
@@ -895,7 +669,170 @@ def predict_reservations(
 
 
 # ============================================================
-# 11. EXPERIMENT FIGURES
+# 12. CLASSIFICATION EVALUATION
+# ============================================================
+
+def evaluate_predictions(y_true, y_pred, probabilities):
+
+    y_true = np.asarray(y_true).astype(int)
+    y_pred = np.asarray(y_pred).astype(int)
+    probabilities = np.asarray(probabilities).astype(float)
+
+    if len(y_true) != len(y_pred):
+        raise ValueError(
+            "Jumlah label aktual dan prediksi tidak sama."
+        )
+
+    if len(y_true) == 0:
+        raise ValueError("Tidak ada label aktual untuk evaluasi.")
+
+    if not set(np.unique(y_true)).issubset({0, 1}):
+        raise ValueError(
+            "Label aktual harus menggunakan kelas 0 dan 1."
+        )
+
+    metrics = {
+        "Accuracy": accuracy_score(y_true, y_pred),
+        "Precision": precision_score(
+            y_true,
+            y_pred,
+            zero_division=0
+        ),
+        "Recall": recall_score(
+            y_true,
+            y_pred,
+            zero_division=0
+        ),
+        "F1-Score": f1_score(
+            y_true,
+            y_pred,
+            zero_division=0
+        )
+    }
+
+    unique_classes = np.unique(y_true)
+
+    if len(unique_classes) == 2:
+        metrics["ROC-AUC"] = roc_auc_score(
+            y_true,
+            probabilities
+        )
+
+        metrics["PR-AUC"] = average_precision_score(
+            y_true,
+            probabilities
+        )
+    else:
+        metrics["ROC-AUC"] = np.nan
+        metrics["PR-AUC"] = np.nan
+
+    cm = confusion_matrix(
+        y_true,
+        y_pred,
+        labels=[0, 1]
+    )
+
+    report = classification_report(
+        y_true,
+        y_pred,
+        labels=[0, 1],
+        target_names=["Not Canceled", "Canceled"],
+        output_dict=True,
+        zero_division=0
+    )
+
+    return metrics, cm, report
+
+
+def display_evaluation(y_true, result):
+
+    y_pred = result["prediction"].to_numpy()
+
+    probabilities = result[
+        "probability_canceled"
+    ].to_numpy()
+
+    metrics, cm, report = evaluate_predictions(
+        y_true,
+        y_pred,
+        probabilities
+    )
+
+    st.markdown("---")
+    st.subheader("Evaluation Metrics")
+
+    st.info(
+        "Metrik berikut dihitung dengan membandingkan "
+        "prediksi model terhadap kolom is_canceled "
+        "dari dataset yang diunggah."
+    )
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric("Accuracy", f"{metrics['Accuracy']:.2%}")
+    c2.metric("Precision", f"{metrics['Precision']:.2%}")
+    c3.metric("Recall", f"{metrics['Recall']:.2%}")
+    c4.metric("F1-Score", f"{metrics['F1-Score']:.2%}")
+
+    c5, c6 = st.columns(2)
+
+    if np.isfinite(metrics["ROC-AUC"]):
+        c5.metric("ROC-AUC", f"{metrics['ROC-AUC']:.4f}")
+        c6.metric("PR-AUC", f"{metrics['PR-AUC']:.4f}")
+    else:
+        c5.metric("ROC-AUC", "N/A")
+        c6.metric("PR-AUC", "N/A")
+
+        st.warning(
+            "ROC-AUC dan PR-AUC tidak dapat dihitung karena "
+            "label aktual hanya memiliki satu kelas."
+        )
+
+    st.markdown("---")
+    st.subheader("Confusion Matrix")
+
+    cm_df = pd.DataFrame(
+        cm,
+        index=["Actual Not Canceled", "Actual Canceled"],
+        columns=["Predicted Not Canceled", "Predicted Canceled"]
+    )
+
+    st.dataframe(
+        cm_df,
+        use_container_width=True
+    )
+
+    st.bar_chart(
+        cm_df.T,
+        use_container_width=True
+    )
+
+    st.markdown("---")
+    st.subheader("Classification Report")
+
+    report_df = pd.DataFrame(report).T
+
+    st.dataframe(
+        report_df.style.format({
+            "precision": "{:.4f}",
+            "recall": "{:.4f}",
+            "f1-score": "{:.4f}",
+            "support": "{:.0f}"
+        }),
+        use_container_width=True
+    )
+
+    st.caption(
+        "Precision mengukur ketepatan prediksi pada suatu kelas. "
+        "Recall mengukur kemampuan menemukan seluruh data pada kelas tersebut. "
+        "F1-score merupakan harmonic mean precision dan recall."
+    )
+
+    return metrics
+
+
+# ============================================================
+# 13. EXPERIMENT FIGURES
 # ============================================================
 
 def display_experiment_figures():
@@ -923,27 +860,22 @@ def display_experiment_figures():
 
     for title, path in figures:
 
-        if not path.exists():
-            continue
-
-        found = True
-
-        st.subheader(title)
-
-        st.image(
-            str(path),
-            use_container_width=True
-        )
+        if path.exists():
+            found = True
+            st.subheader(title)
+            st.image(
+                str(path),
+                use_container_width=True
+            )
 
     if not found:
         st.info(
-            "Belum ada visualisasi eksperimen "
-            "di folder results/figures."
+            "Belum ada gambar eksperimen pada results/figures."
         )
 
 
 # ============================================================
-# 12. MODEL METRICS DISPLAY
+# 14. MODEL METRICS DISPLAY
 # ============================================================
 
 def display_model_metrics():
@@ -952,8 +884,7 @@ def display_model_metrics():
 
     if metrics is None:
         st.warning(
-            "File model_comparison_test.csv belum ditemukan "
-            "atau tidak memiliki data."
+            "File model_comparison_test.csv belum ditemukan."
         )
         return
 
@@ -965,45 +896,28 @@ def display_model_metrics():
         hide_index=True
     )
 
-    numeric_metrics = metrics.copy()
+    numeric = metrics.copy()
 
-    for column in numeric_metrics.columns:
-        numeric_metrics[column] = pd.to_numeric(
-            numeric_metrics[column],
+    for column in numeric.columns:
+        numeric[column] = pd.to_numeric(
+            numeric[column],
             errors="coerce"
         )
 
-    numeric_metrics = (
-        numeric_metrics
+    numeric = (
+        numeric
         .select_dtypes(include="number")
         .dropna(axis=1, how="all")
+        .dropna(axis=0, how="all")
     )
 
-    if numeric_metrics.empty:
-        st.info(
-            "Tidak ditemukan kolom metrik numerik "
-            "untuk divisualisasikan."
-        )
-        return
-
-    numeric_metrics = numeric_metrics.dropna(
-        axis=0,
-        how="all"
-    )
-
-    if numeric_metrics.empty:
-        return
-
-    st.subheader("Visual Comparison of Evaluation Metrics")
-
-    st.bar_chart(
-        numeric_metrics,
-        use_container_width=True
-    )
+    if not numeric.empty:
+        st.subheader("Evaluation Metrics Visualization")
+        st.bar_chart(numeric, use_container_width=True)
 
 
 # ============================================================
-# 13. SHAP VISUALIZATION
+# 15. SHAP DISPLAY
 # ============================================================
 
 def display_shap():
@@ -1012,16 +926,12 @@ def display_shap():
 
     st.info(
         "SHAP pada eksperimen ini digunakan untuk menjelaskan "
-        "Feedforward Neural Network (FNN). "
-        "Hasil SHAP tidak merepresentasikan penjelasan TabNet."
+        "Feedforward Neural Network (FNN), bukan TabNet."
     )
 
     shap_plot = FIGURE_DIR / "shap_summary_fnn.png"
 
     if shap_plot.exists():
-
-        st.subheader("SHAP Summary Plot")
-
         st.image(
             str(shap_plot),
             use_container_width=True
@@ -1049,41 +959,28 @@ def display_shap():
         ) as file:
             feature_names = json.load(file)
 
-        if not isinstance(feature_names, list):
-            raise ValueError(
-                "shap_feature_names.json harus berisi list."
-            )
-
         if shap_values.ndim == 3:
-
             if shap_values.shape[-1] == 1:
                 shap_values = shap_values[..., 0]
-
             else:
                 st.warning(
-                    "SHAP memiliki beberapa output. "
-                    "Format tersebut perlu diperiksa "
-                    "sebelum ditampilkan."
+                    "Format SHAP memiliki beberapa output. "
+                    "Periksa kembali artefak SHAP."
                 )
                 return
 
         if shap_values.ndim != 2:
-            st.warning(
-                "Dimensi SHAP tidak sesuai format dua dimensi."
-            )
+            st.warning("Dimensi SHAP tidak valid.")
             return
 
         if shap_values.shape[1] != len(feature_names):
             st.warning(
-                "Jumlah fitur SHAP tidak cocok dengan "
-                "shap_feature_names.json."
+                "Jumlah fitur SHAP tidak sesuai feature names."
             )
             return
 
         if not np.isfinite(shap_values).all():
-            st.warning(
-                "SHAP values mengandung nilai tidak valid."
-            )
+            st.warning("SHAP values mengandung nilai tidak valid.")
             return
 
         importance = np.mean(
@@ -1094,9 +991,7 @@ def display_shap():
         importance_df = pd.DataFrame({
             "Feature": feature_names,
             "Mean Absolute SHAP": importance
-        })
-
-        importance_df = importance_df.sort_values(
+        }).sort_values(
             "Mean Absolute SHAP",
             ascending=False
         )
@@ -1104,8 +999,9 @@ def display_shap():
         st.subheader("Feature Importance berdasarkan SHAP")
 
         st.caption(
-            "Nilai yang lebih tinggi menunjukkan kontribusi "
-            "absolut rata-rata yang lebih besar terhadap output FNN."
+            "Semakin tinggi nilai mean absolute SHAP, "
+            "semakin besar kontribusi absolut rata-rata fitur "
+            "terhadap output model FNN."
         )
 
         top_features = importance_df.head(20)
@@ -1116,29 +1012,24 @@ def display_shap():
             hide_index=True
         )
 
-        chart_df = top_features.set_index("Feature")
-
         st.bar_chart(
-            chart_df,
+            top_features.set_index("Feature"),
             use_container_width=True
         )
 
     except Exception as error:
-
-        st.error(
-            f"Gagal membaca artefak SHAP: {error}"
-        )
+        st.error(f"Gagal membaca artefak SHAP: {error}")
 
 
 # ============================================================
-# 14. SINGLE PREDICTION FORM
+# 16. SINGLE PREDICTION FORM
 # ============================================================
 
 def single_prediction_form(metadata, reference_data):
 
+    raw_columns = metadata["raw_feature_columns"]
     numeric_columns = metadata["numeric_columns"]
     categorical_columns = metadata["categorical_columns"]
-    raw_columns = metadata["raw_feature_columns"]
 
     input_values = {}
 
@@ -1147,8 +1038,8 @@ def single_prediction_form(metadata, reference_data):
         st.markdown("### Reservation Information")
 
         st.caption(
-            "Masukkan karakteristik reservasi hotel "
-            "untuk memperoleh estimasi kemungkinan pembatalan."
+            "Masukkan karakteristik reservasi untuk "
+            "memperoleh estimasi kemungkinan pembatalan."
         )
 
         columns = st.columns(2)
@@ -1166,15 +1057,13 @@ def single_prediction_form(metadata, reference_data):
                         and feature in reference_data.columns
                     ):
 
-                        numeric_series = pd.to_numeric(
+                        series = pd.to_numeric(
                             reference_data[feature],
                             errors="coerce"
                         ).dropna()
 
-                        if not numeric_series.empty:
-                            default_value = float(
-                                numeric_series.median()
-                            )
+                        if not series.empty:
+                            default_value = float(series.median())
 
                     input_values[feature] = st.number_input(
                         feature,
@@ -1192,7 +1081,7 @@ def single_prediction_form(metadata, reference_data):
                         and feature in reference_data.columns
                     ):
 
-                        options = (
+                        options = sorted(
                             reference_data[feature]
                             .dropna()
                             .astype(str)
@@ -1200,18 +1089,13 @@ def single_prediction_form(metadata, reference_data):
                             .tolist()
                         )
 
-                    options = sorted(options)
-
                     if options:
-
                         input_values[feature] = st.selectbox(
                             feature,
                             options=options,
                             key=f"single_{feature}"
                         )
-
                     else:
-
                         input_values[feature] = st.text_input(
                             feature,
                             key=f"single_{feature}"
@@ -1238,18 +1122,14 @@ def single_prediction_form(metadata, reference_data):
 
 
 # ============================================================
-# 15. LOAD APPLICATION COMPONENTS
+# 17. LOAD APPLICATION COMPONENTS
 # ============================================================
 
 try:
 
     metadata = load_metadata()
 
-    (
-        preprocessor,
-        fnn_model,
-        tabnet_model
-    ) = load_models()
+    preprocessor, fnn_model, tabnet_model = load_models()
 
     reference_data = load_reference_data()
 
@@ -1268,8 +1148,7 @@ except Exception as error:
         ```text
         artifacts/
         ├── metadata/
-        │   ├── feature_metadata.json
-        │   └── streamlit_integration.json
+        │   └── feature_metadata.json
         ├── models/
         │   ├── fnn_model.keras
         │   └── tabnet_model.zip
@@ -1288,13 +1167,11 @@ except Exception as error:
 
 
 # ============================================================
-# 16. SIDEBAR NAVIGATION
+# 18. SIDEBAR NAVIGATION
 # ============================================================
 
 st.sidebar.markdown("## 🏨 HOTEL ANALYTICS")
-
 st.sidebar.caption("FNN | TabNet | Explainable AI")
-
 st.sidebar.markdown("---")
 
 page = st.sidebar.radio(
@@ -1310,11 +1187,10 @@ page = st.sidebar.radio(
 )
 
 st.sidebar.markdown("---")
-
 st.sidebar.markdown("### Model Configuration")
 
 st.sidebar.write(
-    f"Threshold: {metadata['threshold']:.2f}"
+    f"Threshold: {metadata['threshold']:.4f}"
 )
 
 st.sidebar.write(
@@ -1323,15 +1199,9 @@ st.sidebar.write(
 
 st.sidebar.write("Available Models: FNN and TabNet")
 
-st.sidebar.markdown("---")
-
-st.sidebar.caption(
-    "Hotel Booking Cancellation Classification"
-)
-
 
 # ============================================================
-# 17. DASHBOARD
+# 19. DASHBOARD
 # ============================================================
 
 if page == "Dashboard":
@@ -1339,8 +1209,7 @@ if page == "Dashboard":
     st.title("Dashboard Overview")
 
     st.write(
-        "Ringkasan eksperimen klasifikasi "
-        "pembatalan reservasi hotel."
+        "Ringkasan eksperimen klasifikasi pembatalan reservasi hotel."
     )
 
     col1, col2, col3, col4 = st.columns(4)
@@ -1377,7 +1246,7 @@ if page == "Dashboard":
 
 
 # ============================================================
-# 18. SINGLE RESERVATION PREDICTION
+# 20. SINGLE PREDICTION
 # ============================================================
 
 elif page == "Prediksi Reservasi":
@@ -1388,11 +1257,7 @@ elif page == "Prediksi Reservasi":
         "Prediksi kemungkinan pembatalan satu reservasi hotel."
     )
 
-    (
-        submitted,
-        input_df,
-        selected_model
-    ) = single_prediction_form(
+    submitted, input_df, selected_model = single_prediction_form(
         metadata,
         reference_data
     )
@@ -1419,20 +1284,15 @@ elif page == "Prediksi Reservasi":
             )
 
             st.markdown("---")
-
             st.subheader("Prediction Result")
 
             if prediction == 1:
-
                 st.error(
                     "⚠️ Prediksi: Reservasi berpotensi dibatalkan."
                 )
-
             else:
-
                 st.success(
-                    "✅ Prediksi: Reservasi diperkirakan "
-                    "tidak dibatalkan."
+                    "✅ Prediksi: Reservasi diperkirakan tidak dibatalkan."
                 )
 
             col1, col2 = st.columns(2)
@@ -1444,68 +1304,80 @@ elif page == "Prediksi Reservasi":
 
             col2.metric(
                 "Predicted Class",
-                "Canceled (1)"
-                if prediction == 1
+                "Canceled (1)" if prediction == 1
                 else "Not Canceled (0)"
             )
 
             st.progress(
-                float(np.clip(probability, 0.0, 1.0))
+                float(np.clip(probability, 0, 1))
             )
 
             st.caption(
                 f"Model: {selected_model} | "
-                f"Decision Threshold: {metadata['threshold']:.2f}"
+                f"Decision Threshold: {metadata['threshold']:.4f}"
+            )
+
+            probability_chart = pd.DataFrame({
+                "Probability": [
+                    probability,
+                    1 - probability
+                ]
+            }, index=["Canceled", "Not Canceled"])
+
+            st.subheader("Prediction Probability")
+
+            st.bar_chart(
+                probability_chart,
+                use_container_width=True
             )
 
             with st.expander("View Input Data"):
-
                 st.dataframe(
                     input_df,
                     use_container_width=True
                 )
 
         except Exception as error:
-
             st.error(f"Prediksi gagal: {error}")
 
 
 # ============================================================
-# 19. BATCH CSV PREDICTION
+# 21. BATCH CSV PREDICTION AND EVALUATION
 # ============================================================
 
 elif page == "Prediksi Batch CSV":
 
-    st.title("Batch Prediction")
+    st.title("Batch Prediction and Evaluation")
 
     st.write(
-        "Unggah file CSV untuk memprediksi "
-        "beberapa reservasi sekaligus."
+        "Unggah CSV reservasi untuk memprediksi banyak data "
+        "sekaligus atau mengevaluasi hasil prediksi menggunakan "
+        "label aktual."
     )
 
     raw_columns = metadata["raw_feature_columns"]
 
-    if not reference_data.empty:
+    st.markdown("### Download Input Template")
 
-        template_df = (
-            reference_data
-            .reindex(columns=raw_columns)
-            .head(5)
-        )
-
-    else:
-
-        template_df = pd.DataFrame(
-            columns=raw_columns
-        )
+    template_df = (
+        reference_data
+        .reindex(columns=raw_columns)
+        .head(5)
+        if not reference_data.empty
+        else pd.DataFrame(columns=raw_columns)
+    )
 
     st.download_button(
         "📥 Download CSV Template",
-        data=template_df.to_csv(
-            index=False
-        ).encode("utf-8"),
+        data=template_df.to_csv(index=False).encode("utf-8"),
         file_name="batch_prediction_template.csv",
         mime="text/csv"
+    )
+
+    st.caption(
+        "Template berisi fitur mentah sebelum preprocessing. "
+        "Jangan upload data yang sudah di-one-hot encoding atau "
+        "standardisasi."
     )
 
     selected_model = st.selectbox(
@@ -1516,7 +1388,8 @@ elif page == "Prediksi Batch CSV":
 
     uploaded_file = st.file_uploader(
         "Upload Reservation CSV",
-        type=["csv"]
+        type=["csv"],
+        key="batch_csv"
     )
 
     if uploaded_file is not None:
@@ -1525,6 +1398,14 @@ elif page == "Prediksi Batch CSV":
 
             batch_df = pd.read_csv(uploaded_file)
 
+            if batch_df.empty:
+                raise ValueError("CSV tidak memiliki data.")
+
+            if batch_df.columns.duplicated().any():
+                raise ValueError(
+                    "CSV memiliki nama kolom duplikat."
+                )
+
             st.subheader("Uploaded Data Preview")
 
             st.dataframe(
@@ -1532,33 +1413,96 @@ elif page == "Prediksi Batch CSV":
                 use_container_width=True
             )
 
-            if "is_canceled" in batch_df.columns:
+            # Target hanya digunakan sebagai label evaluasi.
+            # Target TIDAK pernah masuk ke preprocessing/model.
 
-                st.error(
-                    "Kolom target is_canceled tidak boleh "
-                    "disertakan dalam input prediksi."
+            has_target = TARGET in batch_df.columns
+
+            if has_target:
+
+                st.info(
+                    "Kolom is_canceled ditemukan. Aplikasi akan "
+                    "menggunakan kolom tersebut sebagai label aktual "
+                    "untuk menghitung metrik evaluasi. Kolom target "
+                    "tidak akan diberikan kepada model."
+                )
+
+                y_true = pd.to_numeric(
+                    batch_df[TARGET],
+                    errors="coerce"
+                )
+
+                if y_true.isna().any():
+                    raise ValueError(
+                        "Kolom is_canceled memiliki nilai kosong "
+                        "atau non-numerik."
+                    )
+
+                if not y_true.isin([0, 1]).all():
+                    raise ValueError(
+                        "Kolom is_canceled hanya boleh berisi 0 atau 1."
+                    )
+
+                y_true = y_true.astype(int).to_numpy()
+
+                # Hapus target sebelum prediksi.
+                prediction_input = batch_df.drop(
+                    columns=[TARGET]
                 )
 
             else:
 
+                y_true = None
+                prediction_input = batch_df.copy()
+
+                st.info(
+                    "Kolom is_canceled tidak ditemukan. "
+                    "Aplikasi akan menjalankan mode prediksi saja. "
+                    "Accuracy, precision, recall, dan F1-score "
+                    "tidak dapat dihitung tanpa label aktual."
+                )
+
+            # Validasi fitur.
+            expected_columns = set(raw_columns)
+            provided_columns = set(prediction_input.columns)
+
+            missing_columns = sorted(
+                expected_columns - provided_columns
+            )
+
+            extra_columns = sorted(
+                provided_columns - expected_columns
+            )
+
+            if missing_columns:
+                st.error(
+                    "Kolom fitur berikut belum tersedia: "
+                    + ", ".join(missing_columns)
+                )
+
+            if extra_columns:
+                st.error(
+                    "Kolom tambahan tidak dikenal: "
+                    + ", ".join(extra_columns)
+                )
+
+            if not missing_columns and not extra_columns:
+
                 missing_summary = (
-                    batch_df.isna()
+                    prediction_input.isna()
                     .sum()
-                    .loc[lambda values: values > 0]
+                    .loc[lambda x: x > 0]
                 )
 
                 if not missing_summary.empty:
 
-                    st.info(
-                        "Ditemukan nilai kosong pada beberapa fitur. "
-                        "Nilai tersebut akan ditangani oleh "
-                        "preprocessor hasil training."
+                    st.warning(
+                        "Terdapat missing values. Nilai kosong "
+                        "akan ditangani oleh preprocessor hasil training, "
+                        "jika pipeline training memang memiliki imputasi."
                     )
 
-                    with st.expander(
-                        "Lihat ringkasan missing values"
-                    ):
-
+                    with st.expander("Lihat ringkasan missing values"):
                         st.dataframe(
                             missing_summary.rename(
                                 "Jumlah Missing Values"
@@ -1568,13 +1512,14 @@ elif page == "Prediksi Batch CSV":
 
                 if st.button(
                     "Run Batch Prediction",
-                    type="primary"
+                    type="primary",
+                    use_container_width=True
                 ):
 
                     with st.spinner("Memproses prediksi..."):
 
                         result = predict_reservations(
-                            batch_df,
+                            prediction_input,
                             selected_model,
                             metadata,
                             preprocessor,
@@ -1583,15 +1528,29 @@ elif page == "Prediksi Batch CSV":
                         )
 
                     st.success(
-                        f"Prediksi berhasil untuk "
-                        f"{len(result):,} reservasi."
+                        f"Prediksi berhasil untuk {len(result):,} reservasi."
                     )
 
-                    # ====================================================
-                    # PREDICTION RESULTS TABLE
-                    # ====================================================
+                    # --------------------------------------------
+                    # PREDICTION RESULTS
+                    # --------------------------------------------
 
+                    st.markdown("---")
                     st.subheader("Prediction Results")
+
+                    if y_true is not None:
+
+                        result["actual_is_canceled"] = y_true
+
+                        result["actual_label"] = np.where(
+                            y_true == 1,
+                            "Canceled",
+                            "Not Canceled"
+                        )
+
+                        result["correct_prediction"] = (
+                            result["prediction"].to_numpy() == y_true
+                        )
 
                     st.dataframe(
                         result,
@@ -1599,15 +1558,14 @@ elif page == "Prediksi Batch CSV":
                         hide_index=True
                     )
 
-                    # ====================================================
+                    # --------------------------------------------
                     # PREDICTION SUMMARY
-                    # ====================================================
+                    # --------------------------------------------
 
                     st.markdown("---")
-
                     st.subheader("Prediction Summary")
 
-                    total_predictions = len(result)
+                    total = len(result)
 
                     canceled_count = int(
                         (result["prediction"] == 1).sum()
@@ -1617,157 +1575,187 @@ elif page == "Prediksi Batch CSV":
                         (result["prediction"] == 0).sum()
                     )
 
-                    canceled_percentage = (
-                        canceled_count / total_predictions * 100
-                    )
-
-                    not_canceled_percentage = (
-                        not_canceled_count / total_predictions * 100
-                    )
-
                     col1, col2, col3 = st.columns(3)
 
                     col1.metric(
                         "Total Reservations",
-                        f"{total_predictions:,}"
+                        f"{total:,}"
                     )
 
                     col2.metric(
                         "Predicted Canceled",
                         f"{canceled_count:,}",
-                        f"{canceled_percentage:.2f}%"
+                        f"{canceled_count / total:.2%}"
                     )
 
                     col3.metric(
                         "Predicted Not Canceled",
                         f"{not_canceled_count:,}",
-                        f"{not_canceled_percentage:.2f}%"
+                        f"{not_canceled_count / total:.2%}"
                     )
 
-                    # ====================================================
-                    # GRAPH 1: PREDICTION CLASS DISTRIBUTION
-                    # ====================================================
+                    # --------------------------------------------
+                    # PREDICTION CLASS DISTRIBUTION
+                    # --------------------------------------------
 
                     st.markdown("---")
+                    st.subheader("Prediction Class Distribution")
 
-                    st.subheader(
-                        "Prediction Class Distribution"
-                    )
-
-                    st.caption(
-                        "Distribusi jumlah reservasi berdasarkan "
-                        "kelas hasil prediksi model."
-                    )
-
-                    prediction_counts = pd.DataFrame(
-                        {
-                            "Number of Reservations": [
-                                not_canceled_count,
-                                canceled_count
-                            ]
-                        },
-                        index=[
-                            "Not Canceled",
-                            "Canceled"
+                    prediction_counts = pd.DataFrame({
+                        "Number of Reservations": [
+                            not_canceled_count,
+                            canceled_count
                         ]
-                    )
+                    }, index=["Not Canceled", "Canceled"])
 
                     st.bar_chart(
                         prediction_counts,
-                        y="Number of Reservations",
-                        color="#681B2A",
                         use_container_width=True
                     )
 
-                    # ====================================================
-                    # GRAPH 2: PROBABILITY DISTRIBUTION
-                    # ====================================================
+                    # --------------------------------------------
+                    # PROBABILITY DISTRIBUTION
+                    # --------------------------------------------
 
                     st.markdown("---")
-
                     st.subheader(
                         "Cancellation Probability Distribution"
                     )
 
-                    st.caption(
-                        "Distribusi probabilitas pembatalan yang "
-                        "dihasilkan model untuk seluruh reservasi."
-                    )
+                    probability_values = result[
+                        "probability_canceled"
+                    ].astype(float)
 
-                    probability_values = (
-                        result["probability_canceled"]
-                        .astype(float)
-                    )
+                    bins = np.linspace(0, 1, 11)
 
-                    probability_bins = np.linspace(0, 1, 11)
-
-                    probability_labels = [
-                        f"{int(probability_bins[i] * 100)}–"
-                        f"{int(probability_bins[i + 1] * 100)}%"
-                        for i in range(
-                            len(probability_bins) - 1
-                        )
+                    labels = [
+                        f"{int(bins[i] * 100)}–{int(bins[i+1] * 100)}%"
+                        for i in range(len(bins) - 1)
                     ]
 
-                    probability_categories = pd.cut(
+                    categories = pd.cut(
                         probability_values,
-                        bins=probability_bins,
-                        labels=probability_labels,
+                        bins=bins,
+                        labels=labels,
                         include_lowest=True
                     )
 
-                    probability_distribution = (
-                        probability_categories
+                    distribution = (
+                        categories
                         .value_counts(sort=False)
-                        .reindex(
-                            probability_labels,
-                            fill_value=0
-                        )
+                        .reindex(labels, fill_value=0)
                     )
 
-                    probability_chart = pd.DataFrame(
-                        {
-                            "Number of Reservations":
-                                probability_distribution.values
-                        },
-                        index=probability_labels
-                    )
+                    probability_chart = pd.DataFrame({
+                        "Number of Reservations": distribution.values
+                    }, index=labels)
 
                     st.bar_chart(
                         probability_chart,
-                        y="Number of Reservations",
-                        color="#8B3544",
                         use_container_width=True
                     )
 
-                    # ====================================================
+                    # --------------------------------------------
                     # PROBABILITY STATISTICS
-                    # ====================================================
+                    # --------------------------------------------
 
                     st.markdown("---")
-
                     st.subheader("Probability Statistics")
 
-                    col1, col2, col3 = st.columns(3)
+                    c1, c2, c3 = st.columns(3)
 
-                    col1.metric(
+                    c1.metric(
                         "Average Probability",
                         f"{probability_values.mean():.2%}"
                     )
 
-                    col2.metric(
+                    c2.metric(
                         "Highest Probability",
                         f"{probability_values.max():.2%}"
                     )
 
-                    col3.metric(
+                    c3.metric(
                         "Lowest Probability",
                         f"{probability_values.min():.2%}"
                     )
 
-                    # ====================================================
-                    # DOWNLOAD PREDICTION RESULTS
-                    # ====================================================
+                    # --------------------------------------------
+                    # EVALUATION IF TARGET EXISTS
+                    # --------------------------------------------
+
+                    if y_true is not None:
+
+                        st.markdown("---")
+                        st.subheader("Actual vs Predicted Distribution")
+
+                        actual_counts = pd.Series(
+                            y_true
+                        ).value_counts().reindex(
+                            [0, 1],
+                            fill_value=0
+                        )
+
+                        predicted_counts = (
+                            result["prediction"]
+                            .value_counts()
+                            .reindex([0, 1], fill_value=0)
+                        )
+
+                        comparison_df = pd.DataFrame({
+                            "Actual": [
+                                actual_counts.loc[0],
+                                actual_counts.loc[1]
+                            ],
+                            "Predicted": [
+                                predicted_counts.loc[0],
+                                predicted_counts.loc[1]
+                            ]
+                        }, index=["Not Canceled", "Canceled"])
+
+                        st.bar_chart(
+                            comparison_df,
+                            use_container_width=True
+                        )
+
+                        # Evaluation metrics.
+                        batch_metrics = display_evaluation(
+                            y_true,
+                            result
+                        )
+
+                        correct_count = int(
+                            result["correct_prediction"].sum()
+                        )
+
+                        incorrect_count = total - correct_count
+
+                        c1, c2 = st.columns(2)
+
+                        c1.metric(
+                            "Correct Predictions",
+                            f"{correct_count:,}"
+                        )
+
+                        c2.metric(
+                            "Incorrect Predictions",
+                            f"{incorrect_count:,}"
+                        )
+
+                    else:
+
+                        st.markdown("---")
+
+                        st.info(
+                            "Evaluasi klasifikasi belum ditampilkan "
+                            "karena CSV tidak memiliki label aktual "
+                            "is_canceled. Untuk memperoleh F1-score, "
+                            "precision, recall, dan accuracy, gunakan "
+                            "dataset yang memiliki label aktual."
+                        )
+
+                    # --------------------------------------------
+                    # DOWNLOAD RESULTS
+                    # --------------------------------------------
 
                     st.markdown("---")
 
@@ -1780,7 +1768,8 @@ elif page == "Prediksi Batch CSV":
                             f"prediction_results_"
                             f"{selected_model.lower()}.csv"
                         ),
-                        mime="text/csv"
+                        mime="text/csv",
+                        use_container_width=True
                     )
 
         except Exception as error:
@@ -1791,7 +1780,7 @@ elif page == "Prediksi Batch CSV":
 
 
 # ============================================================
-# 20. MODEL COMPARISON
+# 22. MODEL COMPARISON
 # ============================================================
 
 elif page == "Perbandingan Model":
@@ -1811,7 +1800,7 @@ elif page == "Perbandingan Model":
 
 
 # ============================================================
-# 21. EXPLAINABLE AI
+# 23. EXPLAINABLE AI
 # ============================================================
 
 elif page == "Explainable AI (SHAP)":
@@ -1827,7 +1816,7 @@ elif page == "Explainable AI (SHAP)":
 
 
 # ============================================================
-# 22. ABOUT PROJECT
+# 24. ABOUT PROJECT
 # ============================================================
 
 elif page == "Tentang Proyek":
@@ -1858,57 +1847,32 @@ elif page == "Tentang Proyek":
 
         **Preprocessing**
 
-        Preprocessing menggunakan pipeline yang telah di-fit
-        pada data training. Aplikasi hanya menggunakan
-        `preprocessor.transform()` dan tidak melakukan
-        fit ulang.
+        Aplikasi menggunakan preprocessor yang telah di-fit
+        pada data training. Aplikasi hanya menjalankan
+        `preprocessor.transform()` dan tidak melakukan fit ulang.
 
         **Explainable AI**
 
         SHAP digunakan untuk menjelaskan model FNN.
-        Artefak SHAP yang tersedia tidak digunakan untuk
-        mengklaim interpretabilitas TabNet.
+        Hasil SHAP tidak digunakan untuk mengklaim
+        interpretabilitas TabNet.
 
         **Data Leakage Prevention**
 
         Fitur `reservation_status` dan
-        `reservation_status_date` dikeluarkan dari
-        fitur prediksi.
+        `reservation_status_date` dikeluarkan dari fitur prediksi.
+
+        Kolom target `is_canceled` hanya digunakan untuk evaluasi
+        ketika tersedia dan tidak pernah dimasukkan ke model.
         """
     )
 
     with st.expander("View Feature Metadata"):
-
         st.json(metadata)
-
-    if INTEGRATION_PATH.exists():
-
-        with st.expander(
-            "View Streamlit Integration Metadata"
-        ):
-
-            try:
-
-                with open(
-                    INTEGRATION_PATH,
-                    "r",
-                    encoding="utf-8"
-                ) as file:
-
-                    integration_metadata = json.load(file)
-
-                st.json(integration_metadata)
-
-            except Exception as error:
-
-                st.warning(
-                    "Gagal membaca integration metadata: "
-                    f"{error}"
-                )
 
 
 # ============================================================
-# 23. FOOTER
+# 25. FOOTER
 # ============================================================
 
 st.markdown("---")
