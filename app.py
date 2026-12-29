@@ -126,9 +126,51 @@ st.markdown(
     [data-testid="stMain"] li,
     [data-testid="stMain"] label,
     [data-testid="stMain"] .stMarkdown,
-    [data-testid="stMain"] [data-testid="stCaptionContainer"] {
-        color: #303846;
-        line-height: 1.65;
+    [data-testid="stMain"] [data-testid="stCaptionContainer"],
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] {
+        color: #26313F !important;
+        line-height: 1.7;
+    }
+
+    /* Markdown lists, nested lists, emphasis, and links */
+
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] ul,
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] ol {
+        color: #26313F !important;
+        padding-left: 1.55rem;
+        margin-top: 0.35rem;
+        margin-bottom: 0.9rem;
+    }
+
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] li,
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] li p {
+        color: #26313F !important;
+        line-height: 1.7;
+        margin-bottom: 0.35rem;
+    }
+
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] li::marker {
+        color: #681B2A !important;
+        font-weight: 700;
+    }
+
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] strong,
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] b {
+        color: #35131B !important;
+        font-weight: 700;
+    }
+
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] a {
+        color: #7A2032 !important;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
+
+    [data-testid="stMain"] [data-testid="stMarkdownContainer"] code {
+        color: #5A1727 !important;
+        background: #F0E7E9 !important;
+        border-radius: 4px;
+        padding: 0.1rem 0.3rem;
     }
 
     [data-testid="stMain"] h1,
@@ -198,9 +240,22 @@ st.markdown(
     section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h1,
     section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2,
     section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h3,
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li,
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li p,
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] strong,
     section[data-testid="stSidebar"] label,
     section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
         color: #FFFFFF !important;
+    }
+
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li::marker {
+        color: #F2C7D0 !important;
+        font-weight: 700;
+    }
+
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] a {
+        color: #FFDCE3 !important;
+        text-decoration: underline;
     }
 
     section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
@@ -625,17 +680,9 @@ def prepare_input_data(
         raw_columns
     ].copy()
 
-    missing_summary = (
-        raw_data.isna()
-        .sum()
-        .loc[lambda values: values > 0]
-    )
-
-    if not missing_summary.empty:
-        raise ValueError(
-            "Input memiliki nilai kosong:\n"
-            f"{missing_summary.to_dict()}"
-        )
+    # Missing values sengaja dipertahankan di sini.
+    # Imputasi dilakukan oleh preprocessor hasil fitting data training
+    # melalui preprocessor.transform(), bukan dihitung ulang dari CSV upload.
 
     for column in metadata["numeric_columns"]:
 
@@ -1596,6 +1643,34 @@ elif page == "Prediksi Batch CSV":
 
             else:
 
+                # Informasikan missing values tanpa menolak input.
+                # Imputasi tetap dilakukan oleh preprocessor training.
+
+                missing_summary = (
+                    batch_df.isna()
+                    .sum()
+                    .loc[lambda values: values > 0]
+                )
+
+                if not missing_summary.empty:
+
+                    st.info(
+                        "Ditemukan nilai kosong pada beberapa fitur. "
+                        "Nilai tersebut akan ditangani oleh "
+                        "preprocessor hasil training."
+                    )
+
+                    with st.expander(
+                        "Lihat ringkasan missing values"
+                    ):
+
+                        st.dataframe(
+                            missing_summary.rename(
+                                "Jumlah Missing Values"
+                            ).to_frame(),
+                            use_container_width=True
+                        )
+
                 if st.button(
                     "Run Batch Prediction",
                     type="primary"
@@ -1626,6 +1701,35 @@ elif page == "Prediksi Batch CSV":
                     st.dataframe(
                         result,
                         use_container_width=True
+                    )
+
+                    # Ringkasan hasil prediksi
+
+                    total_predictions = len(result)
+
+                    canceled_count = int(
+                        (result["prediction"] == 1).sum()
+                    )
+
+                    not_canceled_count = int(
+                        (result["prediction"] == 0).sum()
+                    )
+
+                    col1, col2, col3 = st.columns(3)
+
+                    col1.metric(
+                        "Total Reservations",
+                        f"{total_predictions:,}"
+                    )
+
+                    col2.metric(
+                        "Predicted Canceled",
+                        f"{canceled_count:,}"
+                    )
+
+                    col3.metric(
+                        "Predicted Not Canceled",
+                        f"{not_canceled_count:,}"
                     )
 
                     st.download_button(
